@@ -60,6 +60,23 @@ class BaseMemoryStrategy(ABC):
         """
         ...
 
+    @abstractmethod
+    def readback(self, day: int, turn_index: int) -> str | None:
+        """Check if a specific turn's information survived in memory.
+
+        Returns the stored representation of the turn (or None if lost).
+        Used by the stage diagnosis system to distinguish ingest loss
+        from retrieval failure.
+
+        Args:
+            day: The day number of the target turn.
+            turn_index: The turn index within that day.
+
+        Returns:
+            The stored text if the turn survives, None if it was evicted or lost.
+        """
+        ...
+
     def stats(self) -> MemoryState:
         """Return current memory footprint statistics."""
         return self.state

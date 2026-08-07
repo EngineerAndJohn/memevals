@@ -40,8 +40,26 @@ class ReportGenerator:
             f"",
         ]
 
+        # ── Failure Attribution ──
+        attr = report.attribution
+        if attr.total_failures > 0:
+            bottleneck_stage, bottleneck_pct = attr.primary_bottleneck()
+            lines.append("## Failure Attribution")
+            lines.append("")
+            lines.append("| Stage | Failures | % of Total |")
+            lines.append("|-------|----------|------------|")
+            lines.append(f"| Ingest (write loss) | {attr.ingest_failures} | {attr.ingest_failures/max(1,attr.total_failures):.0%} |")
+            lines.append(f"| Store (decay/eviction) | {attr.store_failures} | {attr.store_failures/max(1,attr.total_failures):.0%} |")
+            lines.append(f"| Retrieve (search miss) | {attr.retrieve_failures} | {attr.retrieve_failures/max(1,attr.total_failures):.0%} |")
+            lines.append(f"| Generate (LLM error) | {attr.generate_failures} | {attr.generate_failures/max(1,attr.total_failures):.0%} |")
+            lines.append(f"| Judge (false negative) | {attr.judge_failures} | {attr.judge_failures/max(1,attr.total_failures):.0%} |")
+            lines.append(f"| Unassigned | {attr.unassigned} | {attr.unassigned/max(1,attr.total_failures):.0%} |")
+            lines.append("")
+            lines.append(f"**Primary bottleneck: `{bottleneck_stage}`** ({bottleneck_pct:.0%} of all failures)")
+            lines.append("")
+
         if report.errors:
-            lines.append("## ⚠️ Errors")
+            lines.append("## Errors")
             lines.append("")
             for e in report.errors:
                 lines.append(f"- {e}")
@@ -85,8 +103,15 @@ class ReportGenerator:
             if r.fact_judgments.judgments:
                 lines.append(f"**Fact Judgments:**")
                 for j in r.fact_judgments.judgments:
-                    status = "✅" if j.recalled else ("⚠️" if j.partially_recalled else "❌")
-                    lines.append(f"- {status} `{j.fact_id}`: {j.fact_content[:100]} — {j.reasoning}")
+                    status = "OK" if j.recalled else ("~" if j.partially_recalled else "X")
+                    lines.append(f"- [{status}] `{j.fact_id}`: {j.fact_content[:100]} — {j.reasoning}")
+            if r.diagnoses:
+                lines.append(f"**Stage Diagnosis:**")
+                for d in r.diagnoses:
+                    if d.bottleneck:
+                        lines.append(f"- `{d.fact_id}` bottleneck: **{d.bottleneck.value}** — {d.detail}")
+                    else:
+                        lines.append(f"- `{d.fact_id}` all stages passed")
             lines.append("")
 
         return "\n".join(lines)
@@ -119,6 +144,25 @@ class ReportGenerator:
         if report.errors:
             lines.append(f"ERRORS: {len(report.errors)} (see JSON output for details)")
             lines.append("")
+
+        # ── Failure Attribution ──
+        attr = report.attribution
+        if attr.total_failures > 0:
+            bottleneck_stage, bottleneck_pct = attr.primary_bottleneck()
+            lines.append(f"  --- Failure Attribution ---")
+            lines.append(f"  Total facts:   {attr.total_facts}")
+            lines.append(f"  Recalled:      {attr.total_recalled}")
+            lines.append(f"  Partial:       {attr.total_partial}")
+            lines.append(f"  Missed:        {attr.total_missed}")
+            lines.append(f"")
+            lines.append(f"  Ingest loss:   {attr.ingest_failures:>3}  ({attr.ingest_failures/max(1,attr.total_failures):.0%})")
+            lines.append(f"  Store loss:    {attr.store_failures:>3}  ({attr.store_failures/max(1,attr.total_failures):.0%})")
+            lines.append(f"  Retrieve miss: {attr.retrieve_failures:>3}  ({attr.retrieve_failures/max(1,attr.total_failures):.0%})")
+            lines.append(f"  Generate err:  {attr.generate_failures:>3}  ({attr.generate_failures/max(1,attr.total_failures):.0%})")
+            lines.append(f"  Judge error:   {attr.judge_failures:>3}  ({attr.judge_failures/max(1,attr.total_failures):.0%})")
+            lines.append(f"")
+            lines.append(f"  >> PRIMARY BOTTLENECK: {bottleneck_stage} ({bottleneck_pct:.0%} of failures)")
+            lines.append(f"")
 
         return "\n".join(lines)
 

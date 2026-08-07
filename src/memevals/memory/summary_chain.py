@@ -75,6 +75,24 @@ class SummaryChainMemory(BaseMemoryStrategy):
             # Keep only the most recent 2 daily summaries after consolidation
             self._l1_daily = self._l1_daily[-2:]
 
+    def readback(self, day: int, turn_index: int) -> str | None:
+        """Check if a turn survives in L0 (full), L1 (summarized), or L2 (weekly archive)."""
+        # Check L0 first (full detail)
+        for turn in self._l0_buffer:
+            if turn.day == day and turn.turn_index == turn_index:
+                return f"[Day {turn.day} T{turn.turn_index}] {turn.speaker}: {turn.text}"
+
+        # Check L1 (daily summaries — turn info may have been merged)
+        for ds in self._l1_daily:
+            if ds.day == day:
+                return f"[Day {ds.day} summary] {ds.summary}"
+
+        # Check L2 (weekly archive — most compressed)
+        if self._l2_weekly:
+            return f"[Weekly archive] {self._l2_weekly[:200]}"
+
+        return None
+
     def recall(self, query: str) -> str:
         sections = []
 

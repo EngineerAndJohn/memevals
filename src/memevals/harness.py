@@ -1,15 +1,6 @@
 """
 Agent Harness — the runtime that orchestrates memory ingestion, querying,
-and lifecycle management across a full scenario.
-
-This is the "glue" layer between scenarios and memory strategies. It:
-1. Replays conversation turns chronologically (simulating real-time ingestion).
-2. Routes queries to the memory system and collects answers.
-3. Manages state persistence (save/restore memory snapshots).
-4. Records traces and metrics for observability.
-
-Think of this as the "eval loop" — it runs a scenario end-to-end against
-a memory strategy and produces structured results.
+stage-level artifact recording, and lifecycle management across a full scenario.
 """
 
 import time
@@ -18,12 +9,8 @@ from typing import Optional
 
 from memevals.memory.base import BaseMemoryStrategy
 from memevals.scenarios.base import Scenario, ConversationTurn, Query
-from memevals.tracing import (
-    Metrics,
-    SpanKind,
-    Trace,
-    TraceLogger,
-)
+from memevals.stages import Stage, StageArtifact
+from memevals.tracing import Metrics, SpanKind, Trace, TraceLogger
 
 
 @dataclass
@@ -35,11 +22,15 @@ class QueryResult:
     latency_ms: float
     trace: Optional[Trace] = None
     error: Optional[str] = None
+    # Stage-level artifacts collected during this query's lifecycle
+    artifacts: list[StageArtifact] = field(default_factory=list)
+    # Map of fact_id -> retrieved context at query time (for stage diagnosis)
+    retrieved_context: str = ""
 
 
 @dataclass
 class ScenarioResult:
-    """Complete results for one scenario × strategy run."""
+    """Complete results for one scenario x strategy run."""
 
     scenario_name: str
     strategy_name: str
@@ -50,7 +41,7 @@ class ScenarioResult:
 
 
 class AgentHarness:
-    """Runtime orchestrator for memory evaluation."""
+    """Runtime orchestrator for memory evaluation with stage-level tracing."""
 
     def __init__(self, trace_logger: Optional[TraceLogger] = None):
         self.trace_logger = trace_logger or TraceLogger()
@@ -60,49 +51,52 @@ class AgentHarness:
         scenario: Scenario,
         strategy: BaseMemoryStrategy,
     ) -> ScenarioResult:
-        """Run a full scenario against a memory strategy.
-
-        1. Replay all turns in chronological order → strategy.update()
-        2. Pause at each query's day and evaluate → strategy.recall()
-        3. Collect metrics and traces.
-
-        Queries are evaluated at the day they're asked — the memory system
-        has only seen turns up to that day. This simulates real temporal
-        progression.
-        """
+        """Run a full scenario against a memory strategy with stage recording."""
         strategy.reset()
         metrics = Metrics()
         query_results: list[QueryResult] = []
         errors: list[str] = []
 
-        # Index queries by the day they should be asked
-        queries_by_day: dict[int, list[Query]] = {}
-        for q in scenario.queries:
-            queries_by_day.setdefault(q.day_asked, []).append(q)
-
-        # Sort turns by (day, turn_index)
+        # Sort turns chronologically
         sorted_turns = sorted(scenario.turns, key=lambda t: (t.day, t.turn_index))
 
-        # Replay turns day by day
-        current_day = 0
-        for turn in sorted_turns:
-            # When we enter a new day, evaluate queries for the PREVIOUS day
-            if turn.day > current_day:
-                current_day = turn.day
-                # Evaluate any queries scheduled for this day
-                # (queries run AFTER the day's conversations are ingested,
-                #  but we process them at day transition for simplicity)
-                pass
+        # -- Phase 1: Ingest all turns, recording INGEST artifacts --
+        ingest_artifacts: dict[tuple[int, int], StageArtifact] = {}
 
-            # Ingest turn
+        for turn in sorted_turns:
             try:
                 strategy.update(turn)
                 metrics.total_turns += 1
+
+                # Record INGEST stage: was the turn stored?
+                for fact in turn.facts_injected:
+                    stored = strategy.readback(turn.day, turn.turn_index)
+                    fact_text_contained = (
+                        _text_contains(stored, fact.content)
+                        if stored else False
+                    )
+                    artifact = StageArtifact(
+                        stage=Stage.INGEST,
+                        query_id="",  # filled later during eval
+                        fact_id=fact.fact_id,
+                        data={
+                            "turn_day": turn.day,
+                            "turn_index": turn.turn_index,
+                            "turn_text": turn.text,
+                            "readback_text": stored,
+                            "fact_injected": fact.content,
+                            "fact_present_in_readback": fact_text_contained,
+                        },
+                        passed=fact_text_contained,
+                    )
+                    ingest_artifacts[(turn.day, turn.turn_index, fact.fact_id)] = artifact
+
             except Exception as e:
                 errors.append(f"Ingest error at D{turn.day}T{turn.turn_index}: {e}")
 
-        # After all turns ingested, evaluate all queries
+        # -- Phase 2: Evaluate all queries, recording RETRIEVE + GENERATE --
         for query in scenario.queries:
+            artifacts: list[StageArtifact] = []
             try:
                 t0 = time.monotonic()
                 trace = self.trace_logger.start_trace(
@@ -113,15 +107,68 @@ class AgentHarness:
                 answer = strategy.recall(query.query_text)
                 trace.finish()
                 latency_ms = (time.monotonic() - t0) * 1000
-
                 metrics.record_query(latency_ms)
                 self.trace_logger.traces.append(trace)
+
+                # Record RETRIEVE artifacts for each expected fact
+                for fact_id in query.expected_fact_ids:
+                    fact = scenario.get_fact_by_id(fact_id)
+                    if fact is None:
+                        continue
+                    fact_in_context = _text_contains(answer, fact.content)
+
+                    # Copy over the INGEST artifact if it exists
+                    ingest_key = (fact.day_injected, fact.turn_injected, fact_id)
+                    if ingest_key in ingest_artifacts:
+                        ing_art = ingest_artifacts[ingest_key]
+                        ing_copy = StageArtifact(
+                            stage=Stage.INGEST,
+                            query_id=query.query_id,
+                            fact_id=fact_id,
+                            data=dict(ing_art.data),
+                            passed=ing_art.passed,
+                        )
+                        artifacts.append(ing_copy)
+
+                        # STORE stage: did the fact survive until now?
+                        # Check readback after all ingestion is complete
+                        stored_now = strategy.readback(
+                            fact.day_injected, fact.turn_injected
+                        )
+                        fact_survived = (
+                            _text_contains(stored_now, fact.content)
+                            if stored_now else False
+                        )
+                        artifacts.append(StageArtifact(
+                            stage=Stage.STORE,
+                            query_id=query.query_id,
+                            fact_id=fact_id,
+                            data={
+                                "readback_now": stored_now,
+                                "fact_survived": fact_survived,
+                            },
+                            passed=fact_survived,
+                        ))
+
+                    # RETRIEVE stage
+                    artifacts.append(StageArtifact(
+                        stage=Stage.RETRIEVE,
+                        query_id=query.query_id,
+                        fact_id=fact_id,
+                        data={
+                            "retrieved_context_snippet": answer[:500],
+                            "fact_in_context": fact_in_context,
+                        },
+                        passed=fact_in_context,
+                    ))
 
                 query_results.append(QueryResult(
                     query=query,
                     answer=answer,
                     latency_ms=latency_ms,
                     trace=trace,
+                    artifacts=artifacts,
+                    retrieved_context=answer,
                 ))
             except Exception as e:
                 errors.append(f"Query error {query.query_id}: {e}")
@@ -140,3 +187,21 @@ class AgentHarness:
             traces=self.trace_logger.flush(),
             errors=errors,
         )
+
+
+def _text_contains(text: Optional[str], fact_content: str) -> bool:
+    """Check if `fact_content` is semantically present in `text`.
+
+    Uses keyword overlap — fast, offline, good enough for stage diagnosis.
+    For production accuracy, swap in an LLM-based semantic match.
+    """
+    if not text:
+        return False
+    text_lower = text.lower()
+    fact_lower = fact_content.lower()
+    # Check if substantial keywords from the fact appear in the text
+    keywords = [w for w in fact_lower.split() if len(w) >= 2]
+    if not keywords:
+        return fact_lower in text_lower
+    matched = sum(1 for kw in keywords if kw in text_lower)
+    return matched >= len(keywords) * 0.4  # 40% keyword overlap threshold

@@ -53,6 +53,14 @@ class RetrievalAugmentedMemory(BaseMemoryStrategy):
         self._store.append(StoredTurn(turn=turn, embedding=embedding))
         self.state.total_turns_ingested += 1
 
+    def readback(self, day: int, turn_index: int) -> str | None:
+        """Check if a turn is still in the full store."""
+        for st in self._store:
+            t = st.turn
+            if t.day == day and t.turn_index == turn_index:
+                return f"[Day {t.day} T{t.turn_index}] {t.speaker}: {t.text}"
+        return None
+
     def recall(self, query: str) -> str:
         if not self._store:
             return "[No memory available]"

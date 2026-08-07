@@ -29,6 +29,13 @@ class SlidingWindowMemory(BaseMemoryStrategy):
         self._buffer.append(turn)
         self.state.total_turns_ingested += 1
 
+    def readback(self, day: int, turn_index: int) -> str | None:
+        """Check if a turn is still in the sliding window."""
+        for turn in self._buffer:
+            if turn.day == day and turn.turn_index == turn_index:
+                return f"[Day {turn.day}, Turn {turn.turn_index}] {turn.speaker}: {turn.text}"
+        return None
+
     def recall(self, query: str) -> str:
         """Return the full text of buffered turns as context.
 
