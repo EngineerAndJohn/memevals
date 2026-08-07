@@ -18,6 +18,7 @@ from memevals.scenarios.workday import build_workday_scenario
 from memevals.memory.sliding_window import SlidingWindowMemory
 from memevals.memory.summary_chain import SummaryChainMemory
 from memevals.memory.retrieval import RetrievalAugmentedMemory
+from memevals.memory.yizhan_adapter import YiZhanMemory
 from memevals.harness import AgentHarness
 from memevals.eval.metrics import MemoryEvaluator
 from memevals.eval.judge import KeywordJudge
@@ -54,6 +55,7 @@ def main():
         SummaryChainMemory(l0_size=10),
         RetrievalAugmentedMemory(top_k=5),
         RetrievalAugmentedMemory(top_k=10),
+        YiZhanMemory(),
     ]
 
     # Add OpenAI-embedding variant if requested and API key is set
