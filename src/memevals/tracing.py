@@ -80,6 +80,45 @@ class Trace:
 
 
 @dataclass
+class EngineMetrics:
+    """Typed engineering metrics for a scenario run.
+
+    Separate from the raw Metrics accumulator — this is the public-facing
+    summary that reports display.
+    """
+
+    wt_p50_ms: float = 0.0
+    wt_p95_ms: float = 0.0
+    wt_mean_ms: float = 0.0
+    rt_p50_ms: float = 0.0
+    rt_p95_ms: float = 0.0
+    rt_mean_ms: float = 0.0
+    total_tokens_in: int = 0
+    total_tokens_out: int = 0
+    total_cost_usd: float = 0.0
+    total_llm_calls: int = 0
+
+    @property
+    def is_meaningful(self) -> bool:
+        """True if WT/RT values are non-trivial (LLM or embedding in use)."""
+        return (
+            self.wt_mean_ms > 0.01
+            or self.rt_mean_ms > 0.01
+            or self.total_llm_calls > 0
+        )
+
+    def display_wt(self) -> str:
+        if self.wt_mean_ms < 0.01:
+            return "<0.01ms (in-memory, no LLM)"
+        return f"p50={self.wt_p50_ms:.1f}ms  p95={self.wt_p95_ms:.1f}ms  mean={self.wt_mean_ms:.1f}ms"
+
+    def display_rt(self) -> str:
+        if self.rt_mean_ms < 0.01:
+            return "<0.01ms (in-memory, no LLM)"
+        return f"p50={self.rt_p50_ms:.1f}ms  p95={self.rt_p95_ms:.1f}ms  mean={self.rt_mean_ms:.1f}ms"
+
+
+@dataclass
 class Metrics:
     """Aggregated metrics across a full scenario run.
 
@@ -120,6 +159,30 @@ class Metrics:
         self.total_tokens_in += tokens_in
         self.total_tokens_out += tokens_out
         self.total_cost_usd += cost
+
+    def engine_metrics(self) -> "EngineMetrics":
+        """Return typed engineering metrics (MemBench-style)."""
+        def _p(arr, pct):
+            if not arr:
+                return 0.0
+            return sorted(arr)[int(len(arr) * pct)]
+
+        return EngineMetrics(
+            wt_p50_ms=round(_p(self.write_times_ms, 0.5), 3),
+            wt_p95_ms=round(_p(self.write_times_ms, 0.95), 3),
+            wt_mean_ms=round(
+                self.total_write_time_ms / max(1, len(self.write_times_ms)), 3
+            ),
+            rt_p50_ms=round(_p(self.read_times_ms, 0.5), 3),
+            rt_p95_ms=round(_p(self.read_times_ms, 0.95), 3),
+            rt_mean_ms=round(
+                self.total_read_time_ms / max(1, len(self.read_times_ms)), 3
+            ),
+            total_tokens_in=self.total_tokens_in,
+            total_tokens_out=self.total_tokens_out,
+            total_cost_usd=round(self.total_cost_usd, 6),
+            total_llm_calls=self.total_llm_calls,
+        )
 
     def summary(self) -> dict[str, Any]:
         result: dict[str, Any] = {

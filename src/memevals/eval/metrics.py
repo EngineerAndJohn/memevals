@@ -18,6 +18,7 @@ from memevals.stages import (
     AttributionSummary,
 )
 from memevals.text_utils import text_contains
+from memevals.tracing import EngineMetrics
 
 
 class Judge(Protocol):
@@ -90,7 +91,7 @@ class ScenarioEvalReport:
     hard_recall: float = 0.0
     multi_hop_recall: float = 0.0
     avg_latency_ms: float = 0.0
-    eng_metrics: dict = field(default_factory=dict)  # WT/RT/cost from tracing.Metrics
+    eng_metrics: EngineMetrics = field(default_factory=EngineMetrics)
     errors: list[str] = field(default_factory=list)
 
 
@@ -106,7 +107,7 @@ class MemoryEvaluator:
         scenario: Scenario,
         query_results: list[QueryResult],
         strategy_name: str,
-        eng_metrics: dict | None = None,
+        eng_metrics: EngineMetrics | None = None,
     ) -> ScenarioEvalReport:
         results: list[EvalResult] = []
         attribution = AttributionSummary()
@@ -201,7 +202,7 @@ class MemoryEvaluator:
             hard_recall=avg_recall(hard),
             multi_hop_recall=avg_recall(multi_hop),
             avg_latency_ms=sum(all_latencies) / len(all_latencies) if all_latencies else 0,
-            eng_metrics=eng_metrics or {},
+            eng_metrics=eng_metrics or EngineMetrics(),
             errors=errors,
         )
 

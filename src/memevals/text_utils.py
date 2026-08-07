@@ -65,7 +65,7 @@ def _tokenize(text: str) -> list[str]:
     return unique
 
 
-def text_contains(text: Optional[str], target: str, threshold: float = 0.35) -> bool:
+def text_contains(text: Optional[str], target: str, threshold: float = 0.30) -> bool:
     """Check if `target` content is present in `text`.
 
     Uses Chinese-aware tokenization + token overlap ratio.
