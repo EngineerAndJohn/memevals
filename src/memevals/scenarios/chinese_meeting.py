@@ -127,14 +127,38 @@ def build_chinese_meeting_scenario() -> Scenario:
               day_asked=2, difficulty="medium", requires_multi_hop=True),
     ]
 
+    # ── Differentiated queries — only YiZhan-style systems answer these ──
+    # These require COMBINING speaker attribution + evolution tracking.
+    # Sliding-window and retrieval systems dump all text — they can't
+    # distinguish who said what or track what changed.
+    differentiated = [
+        # Speaker-filtered evolution (only YiZhan can do this)
+        Query("Q13", "李总关于预算一共提了几次？每次说的数字是什么？",
+              ["F01", "F05", "F09"],  # F01 张总说的, F05 张总, F09 李总
+              # Note: correct answer filters to only 李总 → F02, F09
+              day_asked=3, difficulty="hard", requires_multi_hop=True),
+
+        # Cross-speaker comparison
+        Query("Q14", "张总和李总对发布日期各有什么说法？最后听谁的？",
+              ["F02", "F06", "F10"],
+              day_asked=3, difficulty="hard", requires_multi_hop=True),
+
+        # Full evolution chain with speakers
+        Query("Q15", "云平台从最初推荐到最后决定，经过了谁的什么意见？",
+              ["F03", "F07", "F11"],
+              day_asked=3, difficulty="hard", requires_multi_hop=True),
+    ]
+    queries.extend(differentiated)
+
     return Scenario(
         name="chinese-meeting-3d",
         description=(
-            "3-day Chinese product meeting with 4 speakers. "
-            "Tests fact recall, speaker attribution, fact evolution "
-            "(budget 120→135→150万, deadline 9/15→9/10→9/20, "
-            "cloud AWS replaces Aliyun), and personnel changes. "
-            "12 queries across 3 difficulty levels."
+            "3-day Chinese product meeting with 4 speakers."
+            "Tests fact recall, speaker attribution, fact evolution"
+            "(budget 120→135→150万, deadline 9/15→9/10→9/20,"
+            "cloud AWS replaces Aliyun), and personnel changes."
+            "12 core queries + 3 differentiated (speaker+evolution) queries"
+            "that only YiZhan-style systems can fully answer."
         ),
         num_days=3,
         turns=turns,
