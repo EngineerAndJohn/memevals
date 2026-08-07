@@ -94,11 +94,24 @@ class Metrics:
     total_cost_usd: float = 0.0
     total_latency_ms: float = 0.0
 
+    # Engineering metrics (MemBench-style)
+    total_write_time_ms: float = 0.0     # Cumulative WT across all ingest calls
+    total_read_time_ms: float = 0.0      # Cumulative RT across all query calls
+    write_times_ms: list[float] = field(default_factory=list)   # Per-turn WT
+    read_times_ms: list[float] = field(default_factory=list)    # Per-query RT
+
     # Per-query latency percentiles (collected as list, computed at end)
     query_latencies_ms: list[float] = field(default_factory=list)
 
+    def record_ingest(self, write_time_ms: float) -> None:
+        self.total_turns += 1
+        self.write_times_ms.append(write_time_ms)
+        self.total_write_time_ms += write_time_ms
+
     def record_query(self, latency_ms: float) -> None:
         self.total_queries += 1
+        self.read_times_ms.append(latency_ms)
+        self.total_read_time_ms += latency_ms
         self.query_latencies_ms.append(latency_ms)
         self.total_latency_ms += latency_ms
 
@@ -109,22 +122,47 @@ class Metrics:
         self.total_cost_usd += cost
 
     def summary(self) -> dict[str, Any]:
-        if not self.query_latencies_ms:
-            return {"error": "no queries recorded"}
-        sorted_lat = sorted(self.query_latencies_ms)
-        n = len(sorted_lat)
-        return {
+        result: dict[str, Any] = {
             "total_turns": self.total_turns,
             "total_queries": self.total_queries,
             "total_llm_calls": self.total_llm_calls,
             "total_tokens_in": self.total_tokens_in,
             "total_tokens_out": self.total_tokens_out,
             "total_cost_usd": round(self.total_cost_usd, 4),
-            "latency_p50_ms": round(sorted_lat[n // 2], 2),
-            "latency_p95_ms": round(sorted_lat[int(n * 0.95)], 2),
-            "latency_p99_ms": round(sorted_lat[int(n * 0.99)], 2),
-            "latency_mean_ms": round(self.total_latency_ms / n, 2),
         }
+
+        # Query latency percentiles
+        if self.query_latencies_ms:
+            sorted_lat = sorted(self.query_latencies_ms)
+            n = len(sorted_lat)
+            result.update({
+                "latency_p50_ms": round(sorted_lat[n // 2], 2),
+                "latency_p95_ms": round(sorted_lat[int(n * 0.95)], 2),
+                "latency_p99_ms": round(sorted_lat[int(n * 0.99)], 2),
+                "latency_mean_ms": round(self.total_latency_ms / n, 2),
+            })
+
+        # WT (Write Time) percentiles
+        if self.write_times_ms:
+            sorted_wt = sorted(self.write_times_ms)
+            nw = len(sorted_wt)
+            result.update({
+                "wt_p50_ms": round(sorted_wt[nw // 2], 2),
+                "wt_p95_ms": round(sorted_wt[int(nw * 0.95)], 2),
+                "wt_mean_ms": round(self.total_write_time_ms / nw, 2),
+            })
+
+        # RT (Read Time) percentiles
+        if self.read_times_ms:
+            sorted_rt = sorted(self.read_times_ms)
+            nr = len(sorted_rt)
+            result.update({
+                "rt_p50_ms": round(sorted_rt[nr // 2], 2),
+                "rt_p95_ms": round(sorted_rt[int(nr * 0.95)], 2),
+                "rt_mean_ms": round(self.total_read_time_ms / nr, 2),
+            })
+
+        return result if len(result) > 5 else {"error": "no queries recorded"}
 
 
 class TraceLogger:

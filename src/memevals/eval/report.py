@@ -37,8 +37,19 @@ class ReportGenerator:
             f"| Hard (5+ days) | {report.hard_recall:.1%} |",
             f"| Multi-hop | {report.multi_hop_recall:.1%} |",
             f"| Avg Latency | {report.avg_latency_ms:.0f} ms |",
-            f"",
         ]
+
+        # Engineering metrics row
+        if report.eng_metrics:
+            em = report.eng_metrics
+            lines.append(f"| WT p50 | {em.get('wt_p50_ms', 0):.1f} ms |")
+            lines.append(f"| WT p95 | {em.get('wt_p95_ms', 0):.1f} ms |")
+            lines.append(f"| RT p50 | {em.get('rt_p50_ms', 0):.1f} ms |")
+            lines.append(f"| RT p95 | {em.get('rt_p95_ms', 0):.1f} ms |")
+            if em.get("total_cost_usd", 0) > 0:
+                lines.append(f"| Cost | ${em['total_cost_usd']:.4f} |")
+
+        lines.append(f"")
 
         # ── Failure Attribution ──
         attr = report.attribution
@@ -138,8 +149,20 @@ class ReportGenerator:
             f"  Hard:      {report.hard_recall:5.1%}  {bar(report.hard_recall)}",
             f"  Multi-hop: {report.multi_hop_recall:5.1%}  {bar(report.multi_hop_recall)}",
             f"  Avg Latency: {report.avg_latency_ms:6.0f} ms",
-            f"",
         ]
+
+        # -- Engineering Metrics (WT/RT) --
+        if report.eng_metrics:
+            em = report.eng_metrics
+            lines.append(f"  --- Engineering Metrics ---")
+            if "wt_mean_ms" in em:
+                lines.append(f"  WT (write): p50={em['wt_p50_ms']:.1f}ms  p95={em['wt_p95_ms']:.1f}ms  mean={em['wt_mean_ms']:.1f}ms")
+            if "rt_mean_ms" in em:
+                lines.append(f"  RT (read):  p50={em['rt_p50_ms']:.1f}ms  p95={em['rt_p95_ms']:.1f}ms  mean={em['rt_mean_ms']:.1f}ms")
+            if em.get("total_cost_usd", 0) > 0:
+                lines.append(f"  Cost: ${em['total_cost_usd']:.4f}")
+
+        lines.append(f"")
 
         if report.errors:
             lines.append(f"ERRORS: {len(report.errors)} (see JSON output for details)")

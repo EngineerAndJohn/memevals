@@ -17,6 +17,7 @@ from memevals.stages import (
     StageDiagnosis,
     AttributionSummary,
 )
+from memevals.text_utils import text_contains
 
 
 class Judge(Protocol):
@@ -89,6 +90,7 @@ class ScenarioEvalReport:
     hard_recall: float = 0.0
     multi_hop_recall: float = 0.0
     avg_latency_ms: float = 0.0
+    eng_metrics: dict = field(default_factory=dict)  # WT/RT/cost from tracing.Metrics
     errors: list[str] = field(default_factory=list)
 
 
@@ -104,6 +106,7 @@ class MemoryEvaluator:
         scenario: Scenario,
         query_results: list[QueryResult],
         strategy_name: str,
+        eng_metrics: dict | None = None,
     ) -> ScenarioEvalReport:
         results: list[EvalResult] = []
         attribution = AttributionSummary()
@@ -198,6 +201,7 @@ class MemoryEvaluator:
             hard_recall=avg_recall(hard),
             multi_hop_recall=avg_recall(multi_hop),
             avg_latency_ms=sum(all_latencies) / len(all_latencies) if all_latencies else 0,
+            eng_metrics=eng_metrics or {},
             errors=errors,
         )
 
@@ -209,7 +213,11 @@ class MemoryEvaluator:
         qr: QueryResult,
         scenario: Scenario,
     ) -> list[StageDiagnosis]:
-        """Build stage-level diagnosis for each expected fact."""
+        """Build stage-level diagnosis for each expected fact.
+
+        Pipeline: ingest -> store -> retrieve -> generate -> judge.
+        Each stage checks whether the fact made it through.
+        """
         diagnoses: list[StageDiagnosis] = []
 
         # Build lookup: fact_id -> StageArtifacts from harness
@@ -226,49 +234,72 @@ class MemoryEvaluator:
             arts = artifact_map.get(fact.fact_id, {})
             j = judgment_map.get(fact.fact_id)
 
-            # Determine stage outcomes from artifacts
+            # -- INGEST: was the fact stored at write time? --
             ingest_ok = arts.get(Stage.INGEST, StageArtifact(
                 Stage.INGEST, query.query_id, fact.fact_id
             )).passed
 
+            # -- STORE: did the fact survive consolidation/decay until now? --
             store_ok = arts.get(Stage.STORE, StageArtifact(
                 Stage.STORE, query.query_id, fact.fact_id
             )).passed
 
+            # -- RETRIEVE: did retrieval return context containing the fact? --
             retrieve_ok = arts.get(Stage.RETRIEVE, StageArtifact(
                 Stage.RETRIEVE, query.query_id, fact.fact_id
             )).passed
 
-            # GENERATE stage: if retrieved context had the fact but answer
-            # did NOT, then generate failed. If neither had it, blame retrieve.
-            fact_in_answer = False
-            if j:
-                fact_in_answer = j.recalled or j.partially_recalled
-            else:
-                fact_in_answer = _text_contains(qr.answer, fact.content)
-
-            # If retrieve had it but answer doesn't → generate failed
+            # -- GENERATE: context had it -> did the answer use it? --
+            # For raw-context strategies (no LLM), answer IS context => trivially OK.
+            # When a real LLM generates the answer, this detects context->answer gaps.
+            fact_in_answer_raw = text_contains(qr.answer, fact.content)
+            fact_in_answer_judged = (
+                (j.recalled or j.partially_recalled) if j else False
+            )
+            # Generate OK if either the answer text contains the fact
+            # or the judge confirms it was used correctly.
             generate_ok = True
-            if retrieve_ok and not fact_in_answer:
+            if retrieve_ok and not fact_in_answer_raw and not fact_in_answer_judged:
+                # Context had it but answer didn't -> LLM dropped it
                 generate_ok = False
 
-            # JUDGE stage: check if judge verdict is consistent
-            # (If answer clearly has the fact but judge said no → judge error)
+            # -- JUDGE: is the judge verdict consistent with the answer? --
             judge_ok = True
-            if j and fact_in_answer and not j.recalled and not j.partially_recalled:
-                judge_ok = False  # Possible judge false negative
+            if j:
+                # False negative: answer has the fact but judge missed it
+                if fact_in_answer_raw and not j.recalled and not j.partially_recalled:
+                    judge_ok = False
+                # False positive: answer doesn't have the fact but judge marked it recalled
+                if not fact_in_answer_raw and (j.recalled or j.partially_recalled):
+                    judge_ok = False
 
+            # Build human-readable diagnosis detail
             detail_parts = []
             if not ingest_ok:
-                detail_parts.append("INGEST: turn text was lost during ingestion")
+                detail_parts.append(
+                    "INGEST: turn text was lost at write time — "
+                    "memory strategy didn't persist this turn"
+                )
             if ingest_ok and not store_ok:
-                detail_parts.append("STORE: fact survived ingest but was lost during consolidation/decay")
+                detail_parts.append(
+                    "STORE: fact was ingested but lost during consolidation/decay — "
+                    "summary compression or eviction removed it"
+                )
             if store_ok and not retrieve_ok:
-                detail_parts.append("RETRIEVE: fact is in memory but retrieval didn't find it")
+                detail_parts.append(
+                    "RETRIEVE: fact survives in memory but retrieval query didn't find it — "
+                    "search/embedding/ranking gap"
+                )
             if retrieve_ok and not generate_ok:
-                detail_parts.append("GENERATE: context had the fact but answer didn't use it")
+                detail_parts.append(
+                    "GENERATE: context contained the fact but the answer didn't use it — "
+                    "LLM reasoning or prompt formatting gap"
+                )
             if generate_ok and not judge_ok:
-                detail_parts.append("JUDGE: possible false negative")
+                detail_parts.append(
+                    "JUDGE: answer content and judge verdict disagree — "
+                    "possible judge false positive/negative"
+                )
 
             d = StageDiagnosis(
                 fact_id=fact.fact_id,
@@ -287,16 +318,3 @@ class MemoryEvaluator:
             diagnoses.append(d)
 
         return diagnoses
-
-
-def _text_contains(text: str, fact_content: str) -> bool:
-    """Check if fact content is present in text by keyword overlap."""
-    if not text:
-        return False
-    text_lower = text.lower()
-    fact_lower = fact_content.lower()
-    keywords = [w for w in fact_lower.split() if len(w) >= 2]
-    if not keywords:
-        return fact_lower in text_lower
-    matched = sum(1 for kw in keywords if kw in text_lower)
-    return matched >= len(keywords) * 0.4

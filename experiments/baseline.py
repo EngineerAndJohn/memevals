@@ -63,8 +63,11 @@ def main():
         # Run scenario
         result = harness.run(scenario, strategy)
 
-        # Evaluate
-        report = evaluator.evaluate(scenario, result.query_results, strategy.name)
+        # Evaluate (pass engineering metrics through)
+        report = evaluator.evaluate(
+            scenario, result.query_results, strategy.name,
+            eng_metrics=result.metrics.summary(),
+        )
         all_reports.append(report)
 
         # Print console summary

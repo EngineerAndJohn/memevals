@@ -10,6 +10,7 @@ from typing import Optional
 from memevals.memory.base import BaseMemoryStrategy
 from memevals.scenarios.base import Scenario, ConversationTurn, Query
 from memevals.stages import Stage, StageArtifact
+from memevals.text_utils import text_contains
 from memevals.tracing import Metrics, SpanKind, Trace, TraceLogger
 
 
@@ -65,14 +66,16 @@ class AgentHarness:
 
         for turn in sorted_turns:
             try:
+                t_ingest_start = time.monotonic()
                 strategy.update(turn)
-                metrics.total_turns += 1
+                wt_ms = (time.monotonic() - t_ingest_start) * 1000
+                metrics.record_ingest(wt_ms)
 
                 # Record INGEST stage: was the turn stored?
                 for fact in turn.facts_injected:
                     stored = strategy.readback(turn.day, turn.turn_index)
                     fact_text_contained = (
-                        _text_contains(stored, fact.content)
+                        text_contains(stored, fact.content)
                         if stored else False
                     )
                     artifact = StageArtifact(
@@ -115,7 +118,7 @@ class AgentHarness:
                     fact = scenario.get_fact_by_id(fact_id)
                     if fact is None:
                         continue
-                    fact_in_context = _text_contains(answer, fact.content)
+                    fact_in_context = text_contains(answer, fact.content)
 
                     # Copy over the INGEST artifact if it exists
                     ingest_key = (fact.day_injected, fact.turn_injected, fact_id)
@@ -136,7 +139,7 @@ class AgentHarness:
                             fact.day_injected, fact.turn_injected
                         )
                         fact_survived = (
-                            _text_contains(stored_now, fact.content)
+                            text_contains(stored_now, fact.content)
                             if stored_now else False
                         )
                         artifacts.append(StageArtifact(
@@ -189,19 +192,3 @@ class AgentHarness:
         )
 
 
-def _text_contains(text: Optional[str], fact_content: str) -> bool:
-    """Check if `fact_content` is semantically present in `text`.
-
-    Uses keyword overlap — fast, offline, good enough for stage diagnosis.
-    For production accuracy, swap in an LLM-based semantic match.
-    """
-    if not text:
-        return False
-    text_lower = text.lower()
-    fact_lower = fact_content.lower()
-    # Check if substantial keywords from the fact appear in the text
-    keywords = [w for w in fact_lower.split() if len(w) >= 2]
-    if not keywords:
-        return fact_lower in text_lower
-    matched = sum(1 for kw in keywords if kw in text_lower)
-    return matched >= len(keywords) * 0.4  # 40% keyword overlap threshold
